@@ -91,5 +91,14 @@ class AppApi {
   }
   ccDialWidget(widget, body) { return this._req('POST', `/api/companion/dials/${encodeURIComponent(widget)}`, body, { timeoutMs: 15000 }); }
   ptzCatalog(cam) { return this._req('GET', `/api/sys/ptz/cameras/${encodeURIComponent(cam)}/catalog`); }
+  // 0.17.0 (app 0.40.0+, feature actionsCatalog): one system's actions, variables and feedbacks.
+  coreSince(rev, waitMs, signal) {
+    const since = rev == null || Number(rev) < 0 ? '' : `since=${Number(rev)}&`;
+    const timeout = Number(waitMs) || 20000;
+    return this._req('GET', `/api/core?${since}timeout=${timeout}`, undefined, { timeoutMs: timeout + 5000, signal });
+  }
+  catalogAction(instanceId, actionId, body) {
+    return this._req('POST', `/api/core/catalog/${encodeURIComponent(instanceId)}/${encodeURIComponent(actionId)}`, body || {}, { timeoutMs: 15000 });
+  }
 }
 module.exports = { AppApi };
