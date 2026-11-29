@@ -5,6 +5,7 @@ const L = require('./logic');
 const UpgradeScripts = require('./upgrades');
 const X = require('./sys');
 const { sysActions, sysFeedbacks } = require('./sysdefs');
+const Cat = require('./catalog');
 const G = require('./graphics');
 const C = require('./ccbuttons');
 const D = require('./ccdeck');
@@ -40,6 +41,7 @@ class ControlCenterInstance extends InstanceBase {
     this.art = new A.ArtCache((id, signal) => (this.api ? this.api.ccDeckArt(id, { signal }) : Promise.reject(new Error('not connected'))));
     this.presetArtPending = false;
     this.sys = null; this.sysSig = null; this.sysFailures = 0; this.ptzCats = {}; this.catKeys = {}; this.holds = new Map();
+    this.catalogMode = false; this.catalogSystem = null; this.catalogValues = {}; this.catalogFeedbackIds = []; this.catalogSig = '';
     this.setActionDefinitions(this.actions());
     this.setFeedbackDefinitions(this.feedbacks());
     this.applyState(null, true);
@@ -56,15 +58,16 @@ class ControlCenterInstance extends InstanceBase {
     this.stop();
   }
 
-  async configUpdated(config) { await this.releaseHolds(); this.config = config; this.stop(); this.sig = null; this.sysSig = null; if (this.art) this.art.clear(); this.start(); }
+  async configUpdated(config) { await this.releaseHolds(); this.config = config; this.stop(); this.sig = null; this.sysSig = null; this.catalogMode = false; this.catalogSystem = null; this.catalogSig = ''; if (this.art) this.art.clear(); this.start(); }
 
   getConfigFields() {
     return [
-      { type: 'static-text', id: 'info', width: 12, label: 'About', value: 'Performance Video Control Center: Control Center buttons, pages and deck pages in Companion. Every command goes through the Control Center app; this module never talks to a device. Enter the Mac running the app and its port (default 8080).' },
+      { type: 'static-text', id: 'info', width: 12, label: 'About', value: 'Performance Video Control Center. Every command goes through the Control Center app; this module never talks to a device. Enter the app address once. A connection for one wired system reuses that same address. Leave Wired system empty on the connection you add yourself.' },
       { type: 'textinput', id: 'host', label: 'App host / IP', width: 8, default: '127.0.0.1', regex: Regex.HOSTNAME },
       { type: 'number', id: 'port', label: 'App port', width: 4, default: 8080, min: 1, max: 65535 },
       { type: 'dropdown', id: 'updates', label: 'Updates', width: 8, default: 'longpoll', choices: [{ id: 'longpoll', label: 'Long-poll (instant, app 0.2.0+; falls back to polling)' }, { id: 'poll', label: 'Poll only' }] },
       { type: 'number', id: 'poll', label: 'Poll interval (ms)', width: 4, default: 300, min: 100, max: 5000 },
+      { type: 'textinput', id: 'system', label: 'Wired system', width: 8, default: '', tooltip: 'Empty on the one Control Center address. Companion fills this with a wired system id for each system connection. Leave it empty if you added the connection yourself.' },
       { type: 'dropdown', id: 'systems', label: 'E2 / PixelHue / ATEM / PTZ', width: 8, default: 'on', choices: [{ id: 'on', label: 'On (app 0.8.0+, API 8)' }, { id: 'off', label: 'Off (main system only)' }] },
       { type: 'multidropdown', id: 'deck_surfaces', label: 'Control Center deck pages for (app 0.32.0+)', width: 12, default: D.DEFAULT_SURFACES.slice(), choices: D.SURFACES.map((x) => ({ id: x.id, label: x.label })), tooltip: 'Which Stream Deck sizes get the CC deck presets: HOME, PTZ, ATEM and CONSOLE pages with the knobs and touch-strip readouts' },
       { type: 'number', id: 'max_hold', label: 'PTZ max hold (ms)', width: 4, default: 20000, min: 1000, max: 120000, tooltip: 'A held pan/tilt/zoom/focus button stops by itself after this long, in case the release is lost' },
@@ -82,7 +85,11 @@ class ControlCenterInstance extends InstanceBase {
     this.loop(this.ctrl.signal);
     this.sysStarted = false; // the multi-system loop starts once the app reports API 8+ (an older app sees no extra requests)
     this.ccStarted = false; // the Control Center buttons loop starts once the app reports API 9 and lists companionBridge
+    this.catalogStarted = false;
+    if (this.wiredSystem()) { this.catalogStarted = true; this.catalogLoop(this.ctrl.signal); }
   }
+
+  wiredSystem() { return String((this.config && this.config.system) || '').trim(); }
 
   // 0.10.0: Control Center BUTTONS / PAGES (app 0.31.0+). Checks the revision every few seconds; a change (an edit in
   // the app, or SYNC on its COMPANION tab) republishes the presets and dropdowns. An older app answers 404: back off.
@@ -202,6 +209,7 @@ class ControlCenterInstance extends InstanceBase {
   deckChanged() {}
 
   maybeStartSys(st) {
+    if (this.wiredSystem()) return; // a per-system connection reads the catalog, not the hard-coded system list
     if (this.sysStarted || this.config.systems === 'off' || !this.ctrl || !(Number(st && st.apiVersion) >= L.SYS_API)) return;
     this.sysStarted = true; this.sysLoop(this.ctrl.signal);
   }
@@ -227,10 +235,12 @@ class ControlCenterInstance extends InstanceBase {
         const vkey = `${st.appVersion}|${st.apiVersion}`;
         if (vp && this.warnedVersion !== vkey) { this.warnedVersion = vkey; this.log('warn', vp); }
         if (!vp) this.warnedVersion = null;
-        if (vp && !L.versionSoft(st)) this.updateStatus(InstanceStatus.UnknownWarning, vp);
-        else if (st.connected) this.updateStatus(InstanceStatus.Ok);
-        else if (this.sysConnected().length) this.updateStatus(InstanceStatus.Ok, `RS6 not connected; ${this.sysConnected().join(', ')} connected`);
-        else this.updateStatus(InstanceStatus.UnknownWarning, 'App reachable, but it is not connected to the RS6');
+        if (!this.wiredSystem()) {
+          if (vp && !L.versionSoft(st)) this.updateStatus(InstanceStatus.UnknownWarning, vp);
+          else if (st.connected) this.updateStatus(InstanceStatus.Ok);
+          else if (this.sysConnected().length) this.updateStatus(InstanceStatus.Ok, `RS6 not connected; ${this.sysConnected().join(', ')} connected`);
+          else this.updateStatus(InstanceStatus.UnknownWarning, 'App reachable, but it is not connected to the RS6');
+        }
         if (!(this.longPoll && typeof st.rev === 'number')) await this.sleep(pollMs, signal);
       } catch (e) {
         if (signal.aborted) break;
@@ -250,18 +260,23 @@ class ControlCenterInstance extends InstanceBase {
     this.checkFeedbacks(...FEEDBACK_IDS);
   }
 
-  // definitions from the app state (logic.js) plus the multi-system API (sys.js), rebuilt when either structure changes
+  // definitions from the app state (logic.js) plus the multi-system API (sys.js), rebuilt when either structure changes.
+  // A wired-system connection (config.system) uses the catalog instead of the hard-coded system list.
   redefine() {
-    this.setVariableDefinitions(G.variableObject([...L.variableDefinitions(this.state), ...X.variableDefinitions(this.sys), ...C.variableDefinitions(), ...D.variableDefinitions(this.deck, D.surfaceIds(this.config))]));
+    const sysVars = this.catalogMode ? [] : X.variableDefinitions(this.sys);
+    const catalogVars = this.catalogMode && this.catalogSystem ? Cat.variableDefinitions(this.catalogSystem) : [];
+    this.setVariableDefinitions(G.variableObject([...L.variableDefinitions(this.state), ...sysVars, ...catalogVars, ...C.variableDefinitions(), ...D.variableDefinitions(this.deck, D.surfaceIds(this.config))]));
     this.publishPresets();
     this.setActionDefinitions(this.actions()); // refresh dropdowns
     this.setFeedbackDefinitions(this.feedbacks());
+    if (this.catalogMode) this.setVariableValues(this.catalogValues || {});
   }
 
   // 0.14.0: Control Center presets only: the CC deck pages, then the CC buttons and pages. The older per-system preset
   // sections (and their config switch) are gone. Every action and feedback is still defined, so buttons already placed
   // keep working.
   presets() {
+    if (this.catalogMode && this.catalogSystem) return Cat.presets(this.catalogSystem);
     return { ...D.presets(this.deck, D.surfaceIds(this.config), this.art), ...C.presets(this.cc) };
   }
 
@@ -446,8 +461,77 @@ class ControlCenterInstance extends InstanceBase {
     return ds.length ? ds.map((d) => ({ id: d.key, label: `${d.key} ${d.label}` })) : [{ id: 'S1', label: 'S1' }];
   }
 
+  async runCatalog(actionId, options) {
+    const systemId = this.wiredSystem();
+    if (!systemId) return;
+    await this.run(actionId, () => this.api.catalogAction(systemId, actionId, options || {}), { refetch: false });
+  }
+
+  // 0.17.0: per wired system. The hub connection (no system id) keeps the old actions.
+  async catalogLoop(signal) {
+    const systemId = this.wiredSystem();
+    let rev = -1;
+    let warned = false;
+    while (this.running && !signal.aborted && this.wiredSystem() === systemId) {
+      try {
+        const snap = await this.api.coreSince(rev, 20000, signal);
+        if (signal.aborted) break;
+        const features = snap && snap.features;
+        if (Array.isArray(features) && !features.includes(Cat.FEATURE)) {
+          this.catalogMode = false;
+          this.updateStatus(InstanceStatus.UnknownWarning, 'Control Center has no actions catalog. This connection needs app 0.40.0.');
+          await this.sleep(15000, signal);
+          continue;
+        }
+        if (!snap || !snap.catalog) {
+          const version = await this.api.version({ signal });
+          if (!(version && Array.isArray(version.features) && version.features.includes(Cat.FEATURE))) {
+            this.catalogMode = false;
+            this.updateStatus(InstanceStatus.UnknownWarning, 'Control Center has no actions catalog. This connection needs app 0.40.0.');
+            await this.sleep(15000, signal);
+            continue;
+          }
+        }
+        const catalog = snap && snap.catalog;
+        const sys = Cat.systemOf(catalog, systemId);
+        if (!sys) {
+          this.catalogMode = false;
+          this.catalogSystem = null;
+          this.updateStatus(InstanceStatus.UnknownWarning, `Control Center has no wired system "${systemId}".`);
+          rev = typeof snap.rev === 'number' ? snap.rev : rev;
+          await this.sleep(3000, signal);
+          continue;
+        }
+        warned = false;
+        rev = typeof snap.rev === 'number' ? snap.rev : rev;
+        const sig = JSON.stringify((sys.actions || []).map((a) => a.id)) + '|' + JSON.stringify((sys.variables || []).map((v) => v.id));
+        this.catalogValues = Cat.valuesFromSnapshot(snap, systemId, sys);
+        const changed = sig !== this.catalogSig || !this.catalogMode;
+        this.catalogSystem = sys;
+        this.catalogMode = true;
+        if (changed) { this.catalogSig = sig; this.redefine(); }
+        else {
+          this.setVariableValues(this.catalogValues);
+          if (this.catalogFeedbackIds.length) this.checkFeedbacks(...this.catalogFeedbackIds);
+        }
+        this.updateStatus(InstanceStatus.Ok);
+      } catch (e) {
+        if (signal.aborted) break;
+        if (!warned) { warned = true; this.log('warn', `Control Center catalog failed: ${e.message}`); }
+        this.updateStatus(InstanceStatus.ConnectionFailure, `Control Center is unreachable (${e.message})`);
+        rev = -1;
+        await this.sleep(3000, signal);
+      }
+    }
+  }
+
   // ---------- actions ----------
-  actions() { return { ...this.rs6Actions(), ...sysActions(this), ...C.actions(this), ...D.actions(this) }; }
+  actions() {
+    if (this.catalogMode && this.catalogSystem) {
+      return { ...Cat.bindActions(this.catalogSystem, (id, options) => this.runCatalog(id, options)), ...C.actions(this), ...D.actions(this) };
+    }
+    return { ...this.rs6Actions(), ...sysActions(this), ...C.actions(this), ...D.actions(this) };
+  }
 
   rs6Actions() {
     return {
@@ -534,10 +618,13 @@ class ControlCenterInstance extends InstanceBase {
 
   // ---------- feedbacks ----------
   feedbacks() {
-    const sys = sysFeedbacks(this);
+    const sys = this.catalogMode ? {} : sysFeedbacks(this);
     this.sysFeedbackIds = Object.keys(sys);
+    const cat = this.catalogMode && this.catalogSystem ? Cat.feedbacks(this.catalogSystem, () => this.catalogValues || {}) : {};
+    this.catalogFeedbackIds = Object.keys(cat);
+    const rs6 = this.catalogMode ? {} : this.rs6Feedbacks();
     return {
-      ...this.rs6Feedbacks(), ...sys, ...C.feedbacks(this), ...D.feedbacks(this),
+      ...rs6, ...sys, ...cat, ...C.feedbacks(this), ...D.feedbacks(this),
       cc_pages_refresh: {
         type: 'boolean', name: 'Generated pages: fill in linked buttons (internal, never shows)',
         description: 'Put on the linked buttons of pages generated by the Control Center app; it makes this connection publish its presets again so those buttons fill in after an import.',
