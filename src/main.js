@@ -6,6 +6,7 @@ const UpgradeScripts = require('./upgrades');
 const X = require('./sys');
 const { sysActions, sysFeedbacks } = require('./sysdefs');
 const Cat = require('./catalog');
+const Chords = require('./tourbox-chords');
 const G = require('./graphics');
 const C = require('./ccbuttons');
 const D = require('./ccdeck');
@@ -716,4 +717,6 @@ class ControlCenterInstance extends InstanceBase {
 // plus its UpgradeScripts. Base 1.x (and the test stubs) still provide runEntrypoint, so call it only when present.
 module.exports = ControlCenterInstance;
 module.exports.UpgradeScripts = UpgradeScripts;
+// TourBox combinations. Companion owns the surface. These rules are the same ones the fork runs.
+module.exports.tourboxChords = Chords;
 if (typeof runEntrypoint === 'function') runEntrypoint(ControlCenterInstance, UpgradeScripts);

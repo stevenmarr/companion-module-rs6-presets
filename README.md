@@ -11,6 +11,14 @@ module built in). Plain JavaScript on `@companion-module/base` ~2.2 (node22 runt
 
 ![icon](companion/icon.png)
 
+## New in 0.17.1: TourBox combinations
+
+Companion owns the TourBox surface, the hardware drawing, and multi-touch assignment. This module does not draw
+the surface and does not talk to the TourBox. It publishes the combination rules in `src/tourbox-chords.js`
+(`module.exports.tourboxChords`): the longest held modifier set wins, and a modifier does not also fire its own
+press unless **also fire on tap** is set. The actions those slots run still come from the Control Center catalog.
+Control Center's own TourBox map is unchanged.
+
 ## New in 0.15.0: buttons look exactly like Control Center
 
 - With Control Center 0.35.0, every **CC deck** button (key, touch-strip cell, knob, PTZ dial display) draws the picture
